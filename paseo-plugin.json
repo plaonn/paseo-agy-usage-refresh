@@ -1,0 +1,8 @@
+{
+  "id": "paseo-agy-usage-refresh",
+  "name": "Antigravity Usage Auto-Refresh",
+  "description": "Triggers Paseo's manual Antigravity usage refresh after Antigravity turns with a configurable cooldown.",
+  "requirements": {
+    "paseo": ">=0.19.3"
+  }
+}

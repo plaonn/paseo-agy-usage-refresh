@@ -1,0 +1,47 @@
+import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
+import { AntigravityUsageRefresher } from "./server/refresher";
+import { refreshNowRpc, statusRpc } from "./shared/rpc";
+import {
+  agyUsageRefreshSettings,
+  DEFAULT_SETTINGS,
+  type AgyUsageRefreshSettings,
+} from "./shared/settings";
+
+const STARTUP_DELAY_MS = 5_000;
+
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(agyUsageRefreshSettings);
+
+  const readSettings = async (): Promise<AgyUsageRefreshSettings> => {
+    const state = await settings.read();
+    return state.status === "ready" ? state.values : DEFAULT_SETTINGS;
+  };
+
+  const refresher = new AntigravityUsageRefresher({
+    exec: (command, args, options) => execCommand(command, args, options),
+    readSettings,
+    logger: {
+      info: (msg) => console.log(msg),
+      warn: (msg) => console.warn(msg),
+    },
+  });
+
+  const removeTurnHook = server.addHook("agent.turn.after", async ({ agent }) => {
+    if (agent.provider !== "antigravity") return;
+    void refresher.trigger("turn");
+  });
+
+  server.handle(statusRpc, () => refresher.getStatus());
+  server.handle(refreshNowRpc, () => refresher.trigger("manual"));
+
+  const startupTimer = setTimeout(() => {
+    void refresher.trigger("startup");
+  }, STARTUP_DELAY_MS);
+  startupTimer.unref?.();
+
+  return () => {
+    clearTimeout(startupTimer);
+    removeTurnHook();
+    refresher.dispose();
+  };
+}
