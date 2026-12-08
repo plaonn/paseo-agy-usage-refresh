@@ -15,7 +15,11 @@ Under the hood it runs `paseo usage inspect <antigravity-report-id> --refresh`, 
 
 ## Install
 
-From a local checkout or Git repository:
+```bash
+paseo plugin install git:plaonn/paseo-agy-usage-refresh
+```
+
+Or from a local checkout:
 
 ```bash
 paseo plugin install /path/to/paseo-agy-usage-refresh
