@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Antigravity Usage Auto-Refresh" width="96" />
+</p>
+
 # Antigravity Usage Auto-Refresh
 
 A lightweight [Paseo](https://paseo.sh) plugin that automatically triggers Paseo's built-in manual Antigravity (`agy`) usage refresh after Antigravity turns, guarded by a configurable cooldown.
