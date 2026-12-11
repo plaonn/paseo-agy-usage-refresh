@@ -15,14 +15,38 @@ import { Pressable, Text, View } from "react-native";
 import { refreshNowRpc, statusRpc, type RefreshStatus } from "../shared/rpc";
 import {
   agyUsageRefreshSettings,
-  MAX_COOLDOWN_MINUTES,
-  MIN_COOLDOWN_MINUTES,
+  DEFAULT_ACTIVE_INTERVAL_MINUTES,
+  DEFAULT_IDLE_INTERVAL_MINUTES,
+  MAX_INTERVAL_MINUTES,
+  MIN_INTERVAL_MINUTES,
 } from "../shared/settings";
 
-function formatTimestamp(value: string | null): string {
-  if (!value) return "Never";
+function formatTimestamp(value: string | null, fallback = "Never"): string {
+  if (!value) return fallback;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function formatModeLabel(status: RefreshStatus): string {
+  if (status.mode === "active") {
+    const details: string[] = [];
+    if (status.activeTurnCount > 0) {
+      details.push(`${status.activeTurnCount} turn${status.activeTurnCount === 1 ? "" : "s"} running`);
+    }
+    if (status.dirty) {
+      details.push("pending refresh");
+    }
+    return details.length > 0 ? `Active (${details.join(", ")})` : "Active";
+  }
+  return "Idle";
+}
+
+function formatLastEvent(status: RefreshStatus): string {
+  if (!status.lastTrigger && !status.lastReason) return "None";
+  if (status.lastTrigger && status.lastReason) {
+    return `${status.lastTrigger} · ${status.lastReason}`;
+  }
+  return status.lastReason ?? status.lastTrigger ?? "None";
 }
 
 export function SettingsScreen({ theme }: PluginSurfaceProps) {
@@ -30,7 +54,8 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
   const fetchStatus = useRpc(statusRpc);
   const runRefreshNow = useRpc(refreshNowRpc);
 
-  const [cooldownDraft, setCooldownDraft] = useState<string | null>(null);
+  const [activeIntervalDraft, setActiveIntervalDraft] = useState<string | null>(null);
+  const [idleIntervalDraft, setIdleIntervalDraft] = useState<string | null>(null);
   const [paseoBinDraft, setPaseoBinDraft] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -56,7 +81,16 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
     () => ({
       screen: { gap: 16, paddingBottom: 24 },
       fieldBlock: { gap: 6, paddingHorizontal: 14, paddingVertical: 10 },
+      statusRow: {
+        flexDirection: "row" as const,
+        justifyContent: "space-between" as const,
+        alignItems: "center" as const,
+        gap: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+      },
       label: { color: theme.colors.foreground, fontSize: 13, fontWeight: "500" as const },
+      value: { color: theme.colors.foregroundMuted, fontSize: 13 },
       hint: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 },
       input: {
         borderWidth: 1,
@@ -114,34 +148,47 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
   }
 
   const { values, revision } = settings;
-  const cooldownText = cooldownDraft ?? String(values.cooldownMinutes);
+  const activeIntervalText = activeIntervalDraft ?? String(values.activeIntervalMinutes);
+  const idleIntervalText = idleIntervalDraft ?? String(values.idleIntervalMinutes);
   const paseoBinText = paseoBinDraft ?? values.paseoBin;
 
-  const saveFields = async () => {
-    const parsedMinutes = Number(cooldownText.trim());
+  const parseInterval = (raw: string, label: string): number | null => {
+    const parsed = Number(raw.trim());
     if (
-      !Number.isInteger(parsedMinutes) ||
-      parsedMinutes < MIN_COOLDOWN_MINUTES ||
-      parsedMinutes > MAX_COOLDOWN_MINUTES
+      !Number.isInteger(parsed) ||
+      parsed < MIN_INTERVAL_MINUTES ||
+      parsed > MAX_INTERVAL_MINUTES
     ) {
       setValidationError(
-        `Cooldown must be a whole number between ${MIN_COOLDOWN_MINUTES} and ${MAX_COOLDOWN_MINUTES} minutes.`,
+        `${label} must be a whole number between ${MIN_INTERVAL_MINUTES} and ${MAX_INTERVAL_MINUTES} minutes.`,
       );
-      return;
+      return null;
     }
+    return parsed;
+  };
+
+  const saveFields = async () => {
+    const parsedActive = parseInterval(activeIntervalText, "Active interval");
+    if (parsedActive === null) return;
+    const parsedIdle = parseInterval(idleIntervalText, "Idle interval");
+    if (parsedIdle === null) return;
+
     setValidationError(null);
     const ok = await settings.save(
       {
         ...values,
-        cooldownMinutes: parsedMinutes,
+        activeIntervalMinutes: parsedActive,
+        idleIntervalMinutes: parsedIdle,
         paseoBin: paseoBinText.trim(),
       },
       revision,
     );
     if (ok) {
-      setCooldownDraft(null);
+      setActiveIntervalDraft(null);
+      setIdleIntervalDraft(null);
       setPaseoBinDraft(null);
       setSavedNotice(true);
+      void loadStatus();
     }
   };
 
@@ -171,12 +218,14 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="Enable auto-refresh"
-            hint="Refresh Antigravity quota after an Antigravity agent turn completes."
+            hint="Refresh Antigravity quota frequently while active and periodically while idle."
             value={values.enabled}
             disabled={settings.saving}
             onValueChange={(enabled) => {
               setSavedNotice(false);
-              void settings.save({ ...values, enabled }, revision);
+              void settings.save({ ...values, enabled }, revision).then((ok) => {
+                if (ok) void loadStatus();
+              });
             }}
           />
           <SettingsSwitch
@@ -193,21 +242,39 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             }}
           />
           <View style={styles.fieldBlock}>
-            <Text style={styles.label}>Minimum cooldown (minutes)</Text>
+            <Text style={styles.label}>Active interval (minutes)</Text>
             <Text style={styles.hint}>
-              Paseo marks Antigravity usage as manual because Google publishes no
-              safe polling interval. Keep a conservative cooldown (15+ minutes
-              recommended).
+              Refresh interval while Antigravity turns are running or awaiting a
+              trailing refresh after the last turn (default: {DEFAULT_ACTIVE_INTERVAL_MINUTES}).
             </Text>
             <TextInput
-              value={cooldownText}
+              value={activeIntervalText}
               onChangeText={(text) => {
-                setCooldownDraft(text);
+                setActiveIntervalDraft(text);
                 setSavedNotice(false);
                 setValidationError(null);
               }}
               keyboardType="number-pad"
-              placeholder="15"
+              placeholder={String(DEFAULT_ACTIVE_INTERVAL_MINUTES)}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.fieldBlock}>
+            <Text style={styles.label}>Idle interval (minutes)</Text>
+            <Text style={styles.hint}>
+              Fallback refresh interval while idle so quota resets or external
+              usage still appear (default: {DEFAULT_IDLE_INTERVAL_MINUTES}).
+            </Text>
+            <TextInput
+              value={idleIntervalText}
+              onChangeText={(text) => {
+                setIdleIntervalDraft(text);
+                setSavedNotice(false);
+                setValidationError(null);
+              }}
+              keyboardType="number-pad"
+              placeholder={String(DEFAULT_IDLE_INTERVAL_MINUTES)}
               placeholderTextColor={theme.colors.foregroundMuted}
               style={styles.input}
             />
@@ -255,13 +322,33 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
 
       <SettingsSection title="Status">
         <SettingsCard>
+          {status ? (
+            <>
+              <View style={styles.statusRow}>
+                <Text style={styles.label}>State</Text>
+                <Text style={styles.value}>{formatModeLabel(status)}</Text>
+              </View>
+              <View style={styles.statusRow}>
+                <Text style={styles.label}>Next scheduled refresh</Text>
+                <Text style={styles.value}>
+                  {formatTimestamp(status.nextRefreshAt, "Not scheduled")}
+                </Text>
+              </View>
+              <View style={styles.statusRow}>
+                <Text style={styles.label}>Last success</Text>
+                <Text style={styles.value}>
+                  {formatTimestamp(status.lastSuccessAt)}
+                </Text>
+              </View>
+              <View style={styles.statusRow}>
+                <Text style={styles.label}>Last event</Text>
+                <Text style={styles.value}>{formatLastEvent(status)}</Text>
+              </View>
+            </>
+          ) : null}
           <SettingsAction
             label="Refresh Antigravity usage now"
-            hint={
-              status
-                ? `Last success: ${formatTimestamp(status.lastSuccessAt)}${status.lastTrigger ? ` (${status.lastTrigger})` : ""}`
-                : "Triggers `paseo usage inspect <id> --refresh` immediately."
-            }
+            hint="Triggers `paseo usage inspect <id> --refresh` immediately."
             actionLabel={refreshing ? "Refreshing..." : "Refresh now"}
             disabled={refreshing}
             onPress={() => void triggerManualRefresh()}

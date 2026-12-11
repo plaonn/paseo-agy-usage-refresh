@@ -26,9 +26,27 @@ export default function contribute(server: PluginServerContext) {
     },
   });
 
-  const removeTurnHook = server.addHook("agent.turn.after", async ({ agent }) => {
-    if (agent.provider !== "antigravity") return;
-    void refresher.trigger("turn");
+  const removeHooks = [
+    server.addHook("agent.turn.before", async ({ agent }) => {
+      if (agent.provider !== "antigravity") return;
+      await refresher.onTurnStart(agent.id);
+    }),
+    server.addHook("agent.turn.after", async ({ agent }) => {
+      if (agent.provider !== "antigravity") return;
+      void refresher.onTurnEnd(agent.id);
+    }),
+    server.addHook("agent.close.after", async ({ agent }) => {
+      if (agent.provider !== "antigravity") return;
+      await refresher.onAgentClosed(agent.id);
+    }),
+    server.addHook("agent.archive.after", async ({ agent }) => {
+      if (agent.provider !== "antigravity") return;
+      await refresher.onAgentClosed(agent.id);
+    }),
+  ];
+
+  const unsubscribeSettings = settings.subscribe(() => {
+    void refresher.onSettingsChanged();
   });
 
   server.handle(statusRpc, () => refresher.getStatus());
@@ -41,7 +59,10 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     clearTimeout(startupTimer);
-    removeTurnHook();
+    unsubscribeSettings();
+    for (const remove of removeHooks) {
+      remove();
+    }
     refresher.dispose();
   };
 }
